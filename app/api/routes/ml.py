@@ -66,8 +66,13 @@ async def anomaly(
     # Persist anomalies
     flagged = [r for r in result["results"] if r["is_anomaly"]]
     if flagged:
-        docs = [{"city": body.city, "detected_at": datetime.utcnow(), **f} for f in flagged]
-        await db.anomalies.insert_many(docs)
+        for f in flagged:
+            await db.anomalies.update_one(
+                {"city": body.city, "date": f["date"]},
+                {"$set": {"detected_at": datetime.utcnow(), **f},
+                 "$setOnInsert": {"resolved": False}},
+                upsert=True,
+            )
 
     return result
 
@@ -107,7 +112,7 @@ async def dashboard_stats(
     pct_change = round((total - prev_total) / prev_total * 100, 1)
 
     # Active anomalies
-    anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True})
+    anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True, "resolved": {"$ne": True}})
 
     return {
         "city":             city,

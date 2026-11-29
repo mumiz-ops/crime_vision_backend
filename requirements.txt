@@ -16,3 +16,5 @@ python-dotenv==1.0.1
 pydantic[email]==2.7.1
 pydantic-settings==2.2.1
 httpx==0.27.0
+cmdstanpy==1.1.0
+certifi
