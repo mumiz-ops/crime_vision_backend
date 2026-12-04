@@ -66,13 +66,8 @@ async def anomaly(
     # Persist anomalies
     flagged = [r for r in result["results"] if r["is_anomaly"]]
     if flagged:
-        for f in flagged:
-            await db.anomalies.update_one(
-                {"city": body.city, "date": f["date"]},
-                {"$set": {"detected_at": datetime.utcnow(), **f},
-                 "$setOnInsert": {"resolved": False}},
-                upsert=True,
-            )
+        docs = [{"city": body.city, "detected_at": datetime.utcnow(), **f} for f in flagged]
+        await db.anomalies.insert_many(docs)
 
     return result
 
@@ -97,22 +92,32 @@ async def dashboard_stats(
     city: str = Query(...),
     current_user=Depends(get_current_user),
 ):
-    df = await _load_city_data(city, lookback_days=30)
+    df = await _load_city_data(city, lookback_days=60)
     if df.empty:
         raise HTTPException(404, "No data")
 
-    total = int(df["count"].sum())
-    by_type = df.groupby("crime_type")["count"].sum().to_dict()
+    # Same 30-day windows as the AI summary (nlp_summary.py)
+    latest = df["date"].max()
+    curr_start = latest - pd.Timedelta(days=30)
+    prev_start = curr_start - pd.Timedelta(days=30)
+    curr = df[df["date"] > curr_start]
+    prev = df[(df["date"] > prev_start) & (df["date"] <= curr_start)]
 
-    # Compare with previous 30d
-    df_60 = await _load_city_data(city, lookback_days=60)
-    latest = df_60["date"].max()
-    prev = df_60[df_60["date"] < (latest - pd.Timedelta(days=30))]
+    total = int(curr["count"].sum())
+    by_type = curr.groupby("crime_type")["count"].sum().to_dict()
     prev_total = int(prev["count"].sum()) or 1
     pct_change = round((total - prev_total) / prev_total * 100, 1)
 
     # Active anomalies
-    anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True, "resolved": {"$ne": True}})
+    anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True})
+
+    # Accuracy of the latest stored forecast for this region (None if never run)
+    last_fc = await db.predictions.find_one(
+        {"city": city, "accuracy": {"$exists": True}},
+        {"_id": 0, "accuracy": 1},
+        sort=[("created_at", -1)],
+    )
+    forecast_accuracy = last_fc["accuracy"] if last_fc else None
 
     return {
         "city":             city,
@@ -120,5 +125,21 @@ async def dashboard_stats(
         "pct_change":       pct_change,
         "by_category":      by_type,
         "active_anomalies": anomaly_count,
-        "forecast_accuracy": 0.87,
+        "forecast_accuracy": forecast_accuracy,
+    }
+
+
+# ── Monthly timeline ──
+@router.get("/timeline")
+async def timeline(
+    city: str = Query(...),
+    months: int = Query(24, ge=3, le=120),
+    current_user=Depends(get_current_user),
+):
+    df = await _load_city_data(city, lookback_days=months * 31)
+    df["month"] = df["date"].dt.strftime("%Y-%m")
+    monthly = df.groupby("month")["count"].sum().sort_index().tail(months)
+    return {
+        "city":   city,
+        "points": [{"month": m, "count": int(c)} for m, c in monthly.items()],
     }
