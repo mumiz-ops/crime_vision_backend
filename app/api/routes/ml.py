@@ -66,8 +66,14 @@ async def anomaly(
     # Persist anomalies
     flagged = [r for r in result["results"] if r["is_anomaly"]]
     if flagged:
-        docs = [{"city": body.city, "detected_at": datetime.utcnow(), **f} for f in flagged]
-        await db.anomalies.insert_many(docs)
+        # Upsert per (city, date): re-running detection must not create duplicates
+        for f in flagged:
+            await db.anomalies.update_one(
+                {"city": body.city, "date": f["date"]},
+                {"$set": {**f, "city": body.city, "detected_at": datetime.utcnow()},
+                 "$setOnInsert": {"resolved": False}},
+                upsert=True,
+            )
 
     return result
 
@@ -80,7 +86,8 @@ async def nlp_summary(
 ):
     df = await _load_city_data(city, lookback_days=60)
     try:
-        result = await generate_nlp_summary(df, city)
+        n_anom = await db.anomalies.count_documents({"city": city, "is_anomaly": True, "resolved": {"$ne": True}})
+        result = await generate_nlp_summary(df, city, n_anom)
     except Exception as e:
         raise HTTPException(500, f"Summary generation failed: {e}")
     return result
@@ -110,6 +117,14 @@ async def dashboard_stats(
 
     # Active anomalies
     anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True})
+
+    # Accuracy of the latest stored forecast for this region (None if never run)
+    last_fc = await db.predictions.find_one(
+        {"city": city, "accuracy": {"$exists": True}},
+        {"_id": 0, "accuracy": 1},
+        sort=[("created_at", -1)],
+    )
+    forecast_accuracy = last_fc["accuracy"] if last_fc else None
 
     # Accuracy of the latest stored forecast for this region (None if never run)
     last_fc = await db.predictions.find_one(

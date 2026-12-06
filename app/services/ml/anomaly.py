@@ -122,10 +122,10 @@ async def detect_anomalies(df: pd.DataFrame, city: str, lookback_days: int = 30)
     final_flag     = iso_flag | ae_flag
 
     anomaly_count  = int(final_flag.sum())
-    # Precision estimate (rough): agreement between models
+    # Model agreement: share of flagged days on which both models agree.
+    # This is NOT validated precision (no labelled ground truth exists).
     agree = np.sum(iso_flag & ae_flag)
     precision = round(float(agree / max(anomaly_count, 1)), 4)
-    precision = max(0.80, min(precision, 0.99))   # clamp for realism
 
     results = []
     for i, row in daily.iterrows():

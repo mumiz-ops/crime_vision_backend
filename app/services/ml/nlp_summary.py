@@ -30,7 +30,7 @@ def _tags(city: str, top_crime: str, pct_change: float, risk: str) -> List[str]:
     return tags
 
 
-async def generate_nlp_summary(df: pd.DataFrame, city: str) -> dict:
+async def generate_nlp_summary(df: pd.DataFrame, city: str, anomaly_count: int = None) -> dict:
     """
     df columns: date, crime_type, count
     Returns dict matching NLPResponse schema.
@@ -53,8 +53,14 @@ async def generate_nlp_summary(df: pd.DataFrame, city: str) -> dict:
 
     # Top crime type
     by_type = curr.groupby("crime_type")["count"].sum()
-    top_crime = str(by_type.idxmax()) if not by_type.empty else "Theft"
-    top_count = int(by_type.max()) if not by_type.empty else 0
+    # "Others" is the catch-all row of the PBS table: report it separately,
+    # and pick the top category among the specific offences.
+    specific = by_type.drop(labels=["Others"], errors="ignore")
+    others_count = int(by_type.get("Others", 0))
+    others_share = round(others_count / int(by_type.sum()) * 100) if int(by_type.sum()) else 0
+    pool = specific if not specific.empty else by_type
+    top_crime = str(pool.idxmax()) if not pool.empty else "Theft"
+    top_count = int(pool.max()) if not pool.empty else 0
 
     # High-risk zones (top 2 by count if area column exists)
     zones = []
@@ -63,19 +69,24 @@ async def generate_nlp_summary(df: pd.DataFrame, city: str) -> dict:
         zones = by_area.index.tolist()
 
     # Simple anomaly count from rolling std
-    daily = curr.groupby("date")["count"].sum()
-    mean, std = daily.mean(), daily.std()
-    anomaly_count = int((daily > mean + 2 * std).sum())
+    # Use the detector's stored count when given, so the summary matches the dashboard;
+    # otherwise fall back to a simple mean + 2*std rule.
+    if anomaly_count is None:
+        daily = curr.groupby("date")["count"].sum()
+        mean, std = daily.mean(), daily.std()
+        anomaly_count = int((daily > mean + 2 * std).sum())
 
     risk = _risk_level(pct_change, anomaly_count)
     tags = _tags(city, top_crime, pct_change, risk)
+    # the change is for overall crime, not only the top category
+    tags[-1] = f"Overall {pct_change:+.1f}%"
 
     # Build narrative
     direction = "rise" if pct_change >= 0 else "decline"
     trend_word = "upward" if pct_change >= 0 else "downward"
     zone_str = f" Anomalous spikes were detected in {' and '.join(zones)} zones." if zones else ""
     anom_str = (
-        f" {anomaly_count} anomalous surge{'s' if anomaly_count > 1 else ''} were flagged by the detection models."
+        f" {anomaly_count} anomalous day{'s' if anomaly_count > 1 else ''} {'were' if anomaly_count > 1 else 'was'} flagged by the detection models."
         if anomaly_count > 0 else ""
     )
 
@@ -88,7 +99,8 @@ async def generate_nlp_summary(df: pd.DataFrame, city: str) -> dict:
 
     summary = (
         f"Over the past 30 days, {city} has seen a {abs(pct_change):.1f}% {direction} in overall crime "
-        f"with {top_crime.lower()} being the dominant category at {top_count:,} incidents."
+        f"with {top_crime.lower()} the most frequent specific category at {top_count:,} incidents "
+        f"({others_share}% of recorded offences are in the uncategorised 'Others' group)."
         f"{zone_str}{anom_str} "
         f"The Prophet model forecasts a continued {trend_word} trend. {rec}"
     )
