@@ -116,15 +116,7 @@ async def dashboard_stats(
     pct_change = round((total - prev_total) / prev_total * 100, 1)
 
     # Active anomalies
-    anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True})
-
-    # Accuracy of the latest stored forecast for this region (None if never run)
-    last_fc = await db.predictions.find_one(
-        {"city": city, "accuracy": {"$exists": True}},
-        {"_id": 0, "accuracy": 1},
-        sort=[("created_at", -1)],
-    )
-    forecast_accuracy = last_fc["accuracy"] if last_fc else None
+    anomaly_count = await db.anomalies.count_documents({"city": city, "is_anomaly": True, "resolved": {"$ne": True}})
 
     # Accuracy of the latest stored forecast for this region (None if never run)
     last_fc = await db.predictions.find_one(
