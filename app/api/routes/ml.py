@@ -29,7 +29,13 @@ async def _load_city_data(city: str, lookback_days: int = 365) -> pd.DataFrame:
     cutoff = df["date"].max() - pd.Timedelta(days=lookback_days)
     return df[df["date"] >= cutoff]
 
-
+# ── Regions list (for the frontend dropdown) ──
+@router.get("/regions")
+async def list_regions(current_user=Depends(get_current_user)):
+    """All regions that have an uploaded dataset."""
+    regions = await db.datasets.distinct("city")
+    return sorted(r for r in regions if r)
+    
 # ── Forecast ──
 @router.post("/forecast", response_model=ForecastResponse)
 async def forecast(
